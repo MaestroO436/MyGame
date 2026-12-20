@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Wolfenstein: Подземелья Шварцвальда</title>
+<style>
+  html,body{margin:0;background:#1a1a1a;color:#ddd;font-family:monospace;display:flex;justify-content:center;align-items:center;height:100vh;overflow:hidden}
+  #game{width:960px;height:640px;background:#2b2b2b;border:4px solid #555;position:relative;image-rendering:pixelated}
+  .screen{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
+  .screen.active{display:flex}
+  h1{color:#c33;text-shadow:2px 2px #000;font-size:28px;margin:0 0 16px;text-align:center}
+  button{font-family:monospace;background:#444;color:#eee;border:2px solid #888;padding:8px 16px;margin:6px;cursor:pointer;font-size:14px}
+  button:hover{background:#666}
+  button:disabled{opacity:.4;cursor:default}
+  /* MAP */
+  #mapSvg{width:100%;height:100%}
+  .node{cursor:pointer}
+  .node.available circle{stroke:#ffd23f;stroke-width:4}
+  .node.visited circle{fill:#555}
+  .hud{position:absolute;top:8px;left:8px;right:8px;display:flex;justify-content:space-between;font-size:14px;color:#ffd23f;pointer-events:none;z-index:5}
+  /* BATTLE */
+  .battle-row{display:flex;justify-content:space-around;width:100%;align-items:center;margin-top:10px}
+  .unit{text-align:center;background:#3a3a3a;border:2px solid #666;padding:10px;min-width:150px}
+  .unit img{width:80px;height:80px;image-rendering:pixelated}
+  .hpbar{height:12px;background:#511;border:1px solid #000;margin-top:4px}
+  .hpfill{height:100%;background:#c33}
+  .intent{color:#ff8;font-size:13px;margin-top:4px}
+  .hand{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px;min-height:160px}
+  .card{width:120px;height:150px;background:#e8e0c8;color:#222;border:3px solid #6b5a3a;border-radius:6px;padding:6px;cursor:pointer;font-size:12px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:2px 2px 0 #000}
+  .card:hover{transform:translateY(-8px)}
+  .card.selected{outline:3px solid #ffd23f;transform:translateY(-12px)}
+  .card .ctitle{font-weight:bold;font-size:13px}
+  .card .cdesc{font-size:11px}
+  .card .ccost{background:#c33;color:#fff;border-radius:50%;width:22px;height:22px;display:flex;align-items:center;justify-content:center;font-weight:bold}
+  .log{font-size:12px;color:#aaa;height:40px;text-align:center;margin-top:6px}
+  .reward{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+  .card.small{width:100px;height:130px}
+</style>
+</head>
+<body>
+<div id="game">
+
+  <!-- MAIN MENU -->
+  <div class="screen active" id="menu">
+    <h1>BLAZKO:<br>Подземелья Шварцвальда</h1>
+    <p style="color:#aaa;text-align:center;max-width:500px">Roguelike deck-building. Выбери персонажа, пройди ветвящуюся карту подземелья и уничтожь Прототип-Оружие.</p>
+    <div style="margin:10px">
+      <button onclick="startRun('Штурмовик')">Блазко-Штурмовик (атака)</button>
+      <button onclick="startRun('Диверсант')">Блазко-Диверсант (защита)</button>
+      <button onclick="startRun('Инженер')">Блазко-Инженер (баланс)</button>
+    </div>
+  </div>
+
+  <!-- MAP -->
+  <div class="screen" id="map">
+    <div class="hud">
+      <span id="mapHp">HP: 40/40</span>
+      <span id="mapGold">💰 0</span>
+      <span id="mapDeck">Колода: 0</span>
+    </div>
+    <svg id="mapSvg" viewBox="0 0 960 640" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+
+  <!-- BATTLE -->
+  <div class="screen" id="battle">
+    <div class="hud">
+      <span id="battleHp">HP: 40/40</span>
+      <span id="battleEnergy">⚡ Энергия: 3/3</span>
+      <span id="battleTurn">Ход: 1</span>
+    </div>
+    <div class="battle-row">
+      <div class="unit" id="playerUnit"></div>
+      <div class="unit" id="enemyUnit"></div>
+    </div>
+    <div class="log" id="battleLog"></div>
+    <div class="hand" id="hand"></div>
+    <div>
+      <button id="endTurnBtn" onclick="endTurn()">Завершить ход</button>
+    </div>
+  </div>
+
+  <!-- REWARD / REST / EVENT / CHEST -->
+  <div class="screen" id="interlude">
+    <h2 id="interludeTitle" style="color:#ffd23f"></h2>
+    <p id="interludeText" style="color:#ccc;max-width:600px;text-align:center"></p>
+    <div class="reward" id="interludeChoices"></div>
+  </div>
+
+  <!-- END SCREEN -->
+  <div class="screen" id="end">
+    <h1 id="endTitle"></h1>
+    <p id="endText" style="color:#ccc"></p>
+    <button onclick="location.reload()">Играть снова</button>
+  </div>
+
+</div>
+
+<script>
+/* ===================== ДАННЫЕ ===================== */
+const CARDS = {
+  pistol:   {id:'pistol', name:'Пистолет',   cost:1, type:'attack',  dmg:6,  desc:'Нанести 6 урона'},
+  smg:      {id:'smg',    name:'Автомат',    cost:2, type:'attack',  dmg:3, hits:3, desc:'3 раза по 3 урона'},
+  shotgun:  {id:'shotgun',name:'Дробовик',   cost:2, type:'attack',  dmg:12, desc:'Нанести 12 урона'},
+  cover:    {id:'cover',  name:'Укрытие',    cost:1, type:'defense', block:5, desc:'Получить 5 брони'},
+  armor:    {id:'armor',  name:'Броня',      cost:2, type:'defense', block:9, desc:'Получить 9 брони'},
+  medkit:   {id:'medkit', name:'Аптечка',    cost:1, type:'skill',   heal:5, desc:'Восстановить 5 HP'},
+  grenade:  {id:'grenade',name:'Граната',    cost:2, type:'attack',  dmg:8, aoe:true, desc:'8 урона врагу'},
+  weaken:   {id:'weaken', name:'Крик',       cost:1, type:'skill',   weaken:true, desc:'Враг бьёт на 3 слабее (1 ход)'},
+  double:   {id:'double', name:'Двойной выстрел', cost:1, type:'attack', dmg:4, hits:2, desc:'2 раза по 4 урона'}
+};
+
+const CHARACTERS = {
+  'Штурмовик': {hp:40, deck:['pistol','pistol','pistol','smg','cover','cover']},
+  'Диверсант': {hp:35, deck:['pistol','pistol','cover','cover','armor','weaken','medkit']},
+  'Инженер':   {hp:38, deck:['pistol','pistol','cover','grenade','medkit','double']}
+};
+
+const ENEMIES = {
+  soldier: {name:'Солдат-охранник', hp:12, art:'🪖', pattern:['attack','attack','defend'], atk:5, def:4},
+  officer: {name:'Офицер',          hp:24, art:'🎖️', pattern:['attack','buff','attack'], atk:7, def:0},
+  dog:     {name:'Сторожевая собака',hp:9, art:'🐕', pattern:['attack','attack'], atk:4, def:0},
+  boss:    {name:'Прототип-Оружие', hp:55, art:'🤖', pattern:['attack','defend','attack','heavy'], atk:8, heavy:14, def:6}
+};
+
+/* ===================== СОСТОЯНИЕ ===================== */
+let state = null;
+
+function startRun(charName){
+  const ch = CHARACTERS[charName];
+  state = {
+    charName,
+    hp: ch.hp, maxHp: ch.hp,
+    gold: 0,
+    deck: ch.deck.map(id=>({...CARDS[id], uid: Math.random()})),
+    map: generateMap(),
+    pos: null,        // текущий узел
+    floor: 0
+  };
+  showScreen('map');
+  renderMap();
+}
+
+/* ===================== КАРТА (граф как на скриншоте) ===================== */
+function generateMap(){
+  // 15 рядов (снизу вверх), в каждом 1-3 узла, соединённых пунктиром
+  const rows = [];
+  const types = ['battle','battle','battle','elite','chest','event','rest','battle'];
+  const rowCount = 15;
+  for(let r=0;r<rowCount;r++){
+    let count = r===0 ? 1 : (r===rowCount-1 ? 1 : 2 + (Math.random()<0.3?1:0));
+    if(r===rowCount-1) count=1; // босс
+    const nodes=[];
+    for(let i=0;i<count;i++){
+      let type;
+      if(r===0) type='battle';
+      else if(r===rowCount-1) type='boss';
+      else {
+        const pool = ['battle','battle','battle','elite','chest','event','rest'];
+        type = pool[Math.floor(Math.random()*pool.length)];
+      }
+      nodes.push({type, id:r+'-'+i, x: 160 + (i+1)*(640/(count+1)) + (Math.random()*30-15), y: 600 - r*38, row:r, visited:false});
+    }
+    rows.push(nodes);
+  }
+  // связи: каждый узел соединяется с 1-2 узлами следующего ряда
+  for(let r=0;r<rowCount-1;r++){
+    rows[r].forEach((n, idx)=>{
+      const nextRow = rows[r+1];
+      let targets = [nextRow[Math.min(idx, nextRow.length-1)]];
+      if(nextRow.length>1 && Math.random()<0.5) targets.push(nextRow[Math.floor(Math.random()*nextRow.length)]);
+      n.next = [...new Set(targets)].map(t=>t.id);
+    });
+  }
+  // стартовые доступные узлы — ряд 0
+  const all = rows.flat();
+  all.forEach(n=>{ n.nextIds = n.next || []; });
+  // сделать обратные ссылки
+  all.forEach(n=>n.prev=[]);
+  all.forEach(n=> n.nextIds.forEach(id=>{ const t=all.find(x=>x.id===id); if(t) t.prev.push(n.id); }));
+  return {rows, all};
+}
+
+let availableNodes = new Set();
+
+function renderMap(){
+  const svg = document.getElementById('mapSvg');
+  const {rows, all} = state.map;
+  // доступные узлы: если позиции нет — ряд 0; иначе nextIds текущего
+  if(!state.pos){
+    availableNodes = new Set(rows[0].map(n=>n.id));
+  } else {
+    const cur = all.find(n=>n.id===state.pos);
+    availableNodes = new Set(cur.nextIds);
+  }
+  let html='';
+  // линии
+  all.forEach(n=>{
+    (n.nextIds||[]).forEach(nid=>{
+      const t = all.find(x=>x.id===nid);
+      if(!t) return;
+      html += `<line x1="${n.x}" y1="${n.y}" x2="${t.x}" y2="${t.y}" stroke="#666" stroke-width="2" stroke-dasharray="5,5"/>`;
+    });
+  });
+  // узлы
+  const icons = {battle:'👹', elite:'👺', chest:'📦', event:'❓', rest:'🔥', boss:'💀'};
+  all.forEach(n=>{
+    const avail = availableNodes.has(n.id);
+    const visited = n.visited;
+    const isCurrent = state.pos===n.id;
+    const fill = isCurrent ? '#ffd23f' : visited ? '#555' : '#3a3a3a';
+    const stroke = avail ? '#ffd23f' : '#888';
+    html += `<g class="node ${avail?'available':''} ${visited?'visited':''}" onclick="clickNode('${n.id}')">
+      <circle cx="${n.x}" cy="${n.y}" r="18" fill="${fill}" stroke="${stroke}" stroke-width="${avail?4:2}"/>
+      <text x="${n.x}" y="${n.y+6}" text-anchor="middle" font-size="18">${icons[n.type]}</text>
+    </g>`;
+  });
+  svg.innerHTML = html;
+  document.getElementById('mapHp').textContent = `HP: ${state.hp}/${state.maxHp}`;
+  document.getElementById('mapGold').textContent = `💰 ${state.gold}`;
+  document.getElementById('mapDeck').textContent = `Колода: ${state.deck.length}`;
+}
+
+function clickNode(id){
+  if(!availableNodes.has(id)) return;
+  const n = state.map.all.find(x=>x.id===id);
+  state.pos = id;
+  n.visited = true;
+  switch(n.type){
+    case 'battle': startBattle(pickEnemy(false)); break;
+    case 'elite':  startBattle(pickEnemy(true)); break;
+    case 'boss':   startBattle(ENEMIES.boss); break;
+    case 'chest':  openChest(); break;
+    case 'event':  openEvent(); break;
+    case 'rest':   openRest(); break;
+  }
+  renderMap();
+}
+
+function pickEnemy(elite){
+  if(elite) return {...ENEMIES.officer, art:'🎖️'};
+  const r=Math.random();
+  if(r<0.5) return {...ENEMIES.soldier};
+  if(r<0.8) return {...ENEMIES.dog};
+  return {...ENEMIES.officer};
+}
+
+/* ===================== БОЙ ===================== */
+let battle = null;
+
+function startBattle(enemyDef){
+  battle = {
+    enemy: {name:enemyDef.name, hp:enemyDef.hp, maxHp:enemyDef.hp, art:enemyDef.art,
+            pattern:enemyDef.pattern, atk:enemyDef.atk, heavy:enemyDef.heavy||0, def:enemyDef.def||0,
+            turnIdx:0, weakenTurns:0},
+    energy: 3, maxEnergy: 3,
+    block: 0,
+    turn: 1,
+    hand: [],
+    drawPile: shuffle([...state.deck]),
+    discardPile: [],
+    isBoss: enemyDef===ENEMIES.boss
+  };
+  // добор 5 карт
+  drawCards(5);
+  showScreen('battle');
+  renderBattle();
+}
+
+function shuffle(arr){ for(let i=arr.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]];} return arr; }
+
+function drawCards(n){
+  for(let i=0;i<n;i++){
+    if(battle.drawPile.length===0){
+      if(battle.discardPile.length===0) break;
+      battle.drawPile = shuffle([...battle.discardPile]);
+      battle.discardPile = [];
+    }
+    battle.hand.push(battle.drawPile.pop());
+  }
+}
+
+function renderBattle(){
+  const e = battle.enemy;
+  document.getElementById('battleHp').textContent = `HP: ${state.hp}/${state.maxHp}`;
+  document.getElementById('battleEnergy').textContent = `⚡ Энергия: ${battle.energy}/${battle.maxEnergy}`;
+  document.getElementById('battleTurn').textContent = `Ход: ${battle.turn}`;
+
+  document.getElementById('playerUnit').innerHTML = `
+    <div style="font-size:14px;color:#ffd23f">Блазко (${state.charName})</div>
+    <div style="font-size:48px">🪖</div>
+    <div>HP ${state.hp}/${state.maxHp}</div>
+    <div class="hpbar"><div class="hpfill" style="width:${Math.max(0,state.hp/state.maxHp*100)}%"></div></div>
+    <div>🛡️ Броня: ${battle.block}</div>`;
+
+  const intent = getIntent();
+  document.getElementById('enemyUnit').innerHTML = `
+    <div style="font-size:14px;color:#c33">${e.name}</div>
+    <div style="font-size:48px">${e.art}</div>
+    <div>HP ${e.hp}/${e.maxHp}</div>
+    <div class="hpbar"><div class="hpfill" style="width:${Math.max(0,e.hp/e.maxHp*100)}%"></div></div>
+    <div class="intent">Намерение: ${intent.text}</div>`;
+
+  const handEl = document.getElementById('hand');
+  handEl.innerHTML = '';
+  battle.hand.forEach((c, idx)=>{
+    const d = document.createElement('div');
+    d.className = 'card' + (battle.selected===c.uid ? ' selected':'');
+    d.innerHTML = `<div style="display:flex;justify-content:space-between"><div class="ctitle">${c.name}</div><div class="ccost">${c.cost}</div></div>
+                   <div class="cdesc">${c.desc}</div>
+                   <div style="font-size:10px;color:#666">${c.type==='attack'?'Атака':c.type==='defense'?'Защита':'Навык'}</div>`;
+    d.onclick = ()=>selectCard(c.uid);
+    handEl.appendChild(d);
+  });
+
+  document.getElementById('endTurnBtn').disabled = false;
+}
+
+function getIntent(){
+  const e = battle.enemy;
+  const p = e.pattern[e.turnIdx % e.pattern.length];
+  if(p==='attack') return {type:'attack', value: Math.max(0, e.atk - (e.weakenTurns>0?3:0)), text:`Атака на ${Math.max(0,e.atk-(e.weakenTurns>0?3:0))}`};
+  if(p==='heavy') return {type:'attack', value: e.heavy, text:`Тяжёлая атака ${e.heavy}!`};
+  if(p==='defend') return {type:'defend', text:`Защита (+${e.def})`};
+  if(p==='buff') return {type:'buff', text:'Усиление'};
+  return {type:'attack', value:e.atk, text:'Атака'};
+}
+
+function selectCard(uid){
+  if(battle.energy<=0) return;
+  const card = battle.hand.find(c=>c.uid===uid);
+  if(!card) return;
+  if(card.cost > battle.energy){ document.getElementById('battleLog').textContent='Недостаточно энергии!'; return; }
+  playCard(card);
+}
+
+function playCard(card){
+  battle.energy -= card.cost;
+  battle.selected = null;
+  // убрать из руки
+  battle.hand = battle.hand.filter(c=>c.uid!==card.uid);
+  battle.discardPile.push(card);
+
+  if(card.type==='attack'){
+    let dmg = card.dmg;
+    const hits = card.hits || 1;
+    for(let i=0;i<hits;i++){
+      battle.enemy.hp -= dmg;
+      log(`Вы наносите ${dmg} урона!`);
+    }
+  } else if(card.type==='defense'){
+    battle.block += card.block;
+    log(`Получено ${card.block} брони.`);
+  } else if(card.type==='skill'){
+    if(card.heal){ state.hp = Math.min(state.maxHp, state.hp+card.heal); log(`+${card.heal} HP`); }
+    if(card.weaken){ battle.enemy.weakenTurns = 2; log('Враг ослаблен!'); }
+  }
+
+  if(battle.enemy.hp<=0){ winBattle(); return; }
+  renderBattle();
+}
+
+function log(msg){ document.getElementById('battleLog').textContent = msg; }
+
+function endTurn(){
+  if(battle.enemy.hp<=0) return;
+  // враг ходит
+  const e = battle.enemy;
+  const intent = getIntent();
+  if(intent.type==='attack'){
+    let dmg = intent.value;
+    if(battle.block>0){
+      const absorbed = Math.min(battle.block, dmg);
+      battle.block -= absorbed; dmg -= absorbed;
+    }
+    if(dmg>0){ state.hp -= dmg; log(`Враг наносит ${dmg} урона!`); }
+    else log('Броня поглотила удар!');
+  } else if(intent.type==='defend'){
+    e.def = e.def || 5; log('Враг защищается.');
+  } else if(intent.type==='buff'){
+    e.atk += 2; log('Враг усиливается (+2 к атаке)!');
+  }
+  e.turnIdx++;
+  if(e.weakenTurns>0) e.weakenTurns--;
+
+  if(state.hp<=0){ loseGame(); return; }
+
+  // новый ход игрока
+  battle.turn++;
+  battle.energy = battle.maxEnergy;
+  battle.block = 0;
+  battle.hand = [];
+  drawCards(5);
+  renderBattle();
+}
+
+function winBattle(){
+  log('Враг повержен!');
+  state.gold += battle.isBoss ? 50 : 10 + Math.floor(Math.random()*10);
+  showScreen('battle');
+  setTimeout(()=>{
+    if(battle.isBoss){ winGame(); }
+    else { openReward(); }
+  }, 600);
+}
+
+/* ===================== НАГРАДЫ / СОБЫТИЯ ===================== */
+function openReward(){
+  const choices = [];
+  // 3 случайные карты на выбор + золото
+  const keys = Object.keys(CARDS);
+  for(let i=0;i<3;i++){
+    const k = keys[Math.floor(Math.random()*keys.length)];
+    choices.push({...CARDS[k], uid: Math.random()});
+  }
+  showInterlude('Победа!', `Вы получаете ${state.gold} 💰. Выберите награду:`, choices.map(c=>({
+    label: `${c.name} (${c.desc})`,
+    action: ()=>{ state.deck.push({...c}); showScreen('map'); renderMap(); }
+  })).concat([{label:'Пропустить', action:()=>{ showScreen('map'); renderMap(); }}]));
+}
+
+function openChest(){
+  const keys = Object.keys(CARDS);
+  const k = keys[Math.floor(Math.random()*keys.length)];
+  const c = {...CARDS[k], uid: Math.random()};
+  showInterlude('Сундук', `Внутри вы находите карту: ${c.name} — ${c.desc}`, [
+    {label:'Забрать', action:()=>{ state.deck.push(c); showScreen('map'); renderMap(); }},
+    {label:'Оставить', action:()=>{ showScreen('map'); renderMap(); }}
+  ]);
+}
+
+function openRest(){
+  showInterlude('Костёр', 'Вы можете отдохнуть или улучшить карту.', [
+    {label:`Отдохнуть (+10 HP)`, action:()=>{ state.hp=Math.min(state.maxHp,state.hp+10); showScreen('map'); renderMap(); }},
+    {label:'Улучшить колоду (+1 к урону)', action:()=>{
+      // упрощённо: усиливаем случайную атакующую карту
+      const atkCards = state.deck.filter(c=>c.type==='attack');
+      if(atkCards.length){ const c = atkCards[Math.floor(Math.random()*atkCards.length)]; c.dmg = (c.dmg||0)+1; c.desc = `Нанести ${c.dmg} урона (улучшено)`; }
+      showScreen('map'); renderMap();
+    }}
+  ]);
+}
+
+function openEvent(){
+  const events = [
+    {title:'Засада', text:'На вас нападают из-за угла!', choices:[
+      {label:'Сражаться (бой)', action:()=>{ startBattle(pickEnemy(false)); }},
+      {label:'Заплатить 10 золота', action:()=>{ if(state.gold>=10){state.gold-=10; showScreen('map'); renderMap();} else { startBattle(pickEnemy(false)); }}}
+    ]},
+    {title:'Торговец', text:'Торговец предлагает карту за 15 золота.', choices:[
+      {label:'Купить', action:()=>{ if(state.gold>=15){ state.gold-=15; const k=Object.keys(CARDS)[Math.floor(Math.random()*Object.keys(CARDS).length)]; state.deck.push({...CARDS[k],uid:Math.random()}); } showScreen('map'); renderMap(); }},
+      {label:'Уйти', action:()=>{ showScreen('map'); renderMap(); }}
+    ]},
+    {title:'Тайник', text:'Вы находите 20 золота.', choices:[
+      {label:'Забрать', action:()=>{ state.gold+=20; showScreen('map'); renderMap(); }}
+    ]}
+  ];
+  const ev = events[Math.floor(Math.random()*events.length)];
+  showInterlude(ev.title, ev.text, ev.choices);
+}
+
+/* ===================== ЭКРАНЫ ===================== */
+function showScreen(name){
+  document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
+  document.getElementById(name).classList.add('active');
+}
+
+function showInterlude(title, text, choices){
+  document.getElementById('interludeTitle').textContent = title;
+  document.getElementById('interludeText').textContent = text;
+  const c = document.getElementById('interludeChoices');
+  c.innerHTML = '';
+  choices.forEach(ch=>{
+    const b = document.createElement('button');
+    b.textContent = ch.label;
+    b.onclick = ch.action;
+    c.appendChild(b);
+  });
+  showScreen('interlude');
+}
+
+function winGame(){
+  document.getElementById('endTitle').textContent = '🏆 ПОБЕДА!';
+  document.getElementById('endText').textContent = `Вы уничтожили Прототип-Оружие и зачистили базу! Золота: ${state.gold}`;
+  showScreen('end');
+}
+function loseGame(){
+  document.getElementById('endTitle').textContent = '💀 ПОРАЖЕНИЕ';
+  document.getElementById('endText').textContent = 'Блазко пал в подземелье...';
+  showScreen('end');
+}
+
+/* ===================== СТАРТ ===================== */
+showScreen('menu');
+</script>
+</body>
+</html>
